@@ -276,12 +276,20 @@ termux_step_make_install() {
 		rm -fr ${TERMUX_PREFIX}/lib/rustlib/${CARGO_TARGET_NAME}
 		rm -fv $(find ${TERMUX_PREFIX}/lib -maxdepth 1 -type l -exec ls -l "{}" \; | grep rustlib | sed -e "s|.* ${TERMUX_PREFIX}/lib|${TERMUX_PREFIX}/lib|" -e "s| -> .*||")
 	fi
-	ls build/dist/*-${VERSION}*.tar.gz | xargs -P${TERMUX_PKG_MAKE_PROCESSES} -n1 -t -r tar -xf
-	local tgz
-	for tgz in $(ls build/dist/*-${VERSION}*.tar.gz); do
-		echo "INFO: ${tgz}"
-		./$(basename "${tgz}" | sed -e "s|.tar.gz$||")/install.sh --prefix=${TERMUX_PREFIX}
-	done
+	local archives=(build/dist/*-"${VERSION}"*.tar.gz)
+	if [[ -f "${archives[0]}" ]]; then
+		printf '%s\0' "${archives[@]}" |
+			xargs -0 -P"${TERMUX_PKG_MAKE_PROCESSES}" -n1 -t -r tar -xf
+		local archive
+		for archive in "${archives[@]}"; do
+			echo "INFO: ${archive}"
+			"./$(basename "${archive%.tar.gz}")/install.sh" --prefix="${TERMUX_PREFIX}"
+		done
+	elif [[ "${job}" == "dist" ]]; then
+		termux_error_exit "Rust distribution archives not found in build/dist"
+	else
+		echo "INFO: x.py install installed Rust directly; no distribution archives to install."
+	fi
 
 	cd "$TERMUX_PREFIX/lib"
 	rm -fv libc.so libdl.so
@@ -305,11 +313,19 @@ termux_step_make_install() {
 	echo "INFO: ${TERMUX_PKG_BUILDDIR}/rustlib-so.txt"
 	ls *.so | tee "${TERMUX_PKG_BUILDDIR}/rustlib-so.txt"
 
-	echo "INFO: ${TERMUX_PKG_BUILDDIR}/rustc-dev-${VERSION}-${CARGO_TARGET_NAME}/rustc-dev/manifest.in"
-	cat "${TERMUX_PKG_BUILDDIR}/rustc-dev-${VERSION}-${CARGO_TARGET_NAME}/rustc-dev/manifest.in" | tee "${TERMUX_PKG_BUILDDIR}/manifest.in"
-
-	sed -e 's/^.....//' -i "${TERMUX_PKG_BUILDDIR}/manifest.in"
-	local _included=$(cat "${TERMUX_PKG_BUILDDIR}/manifest.in")
+	local rustc_dev_manifest="${TERMUX_PKG_BUILDDIR}/rustc-dev-${VERSION}-${CARGO_TARGET_NAME}/rustc-dev/manifest.in"
+	if [[ -f "${rustc_dev_manifest}" ]]; then
+		echo "INFO: ${rustc_dev_manifest}"
+		cat "${rustc_dev_manifest}" | tee "${TERMUX_PKG_BUILDDIR}/manifest.in"
+		sed -e 's/^.....//' -i "${TERMUX_PKG_BUILDDIR}/manifest.in"
+		local _included=$(cat "${TERMUX_PKG_BUILDDIR}/manifest.in")
+	else
+		if [[ "${RUST_SKIP_WASM_AND_DEV:-false}" != "true" ]]; then
+			termux_error_exit "Rust compiler development manifest not found: ${rustc_dev_manifest}"
+		fi
+		echo "INFO: rustc-dev dist was skipped; leaving Rust development files in the rust package."
+		local _included=""
+	fi
 	local _included_rlib=$(echo "${_included}" | grep '\.rlib$')
 	local _included_so=$(echo "${_included}" | grep '\.so$')
 	local _included=$(echo "${_included}" | grep -v "/rustc-src/")
